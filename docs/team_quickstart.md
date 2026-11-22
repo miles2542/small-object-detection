@@ -182,9 +182,9 @@ The project architecture is organized into modular research components:
 - **Role:** Modify model architectures in `src/models/` to introduce a $P_2$ ($4\times$ downsampling stride) feature pyramid head.
 - **Key Deliverable:** Median targets (11.83 px) collapse to $1.48 \times 1.48$ cells at $P_3$ and $<1$ cell at $P_4/P_5$. Implement a high-resolution $P_2$ detection head to preserve $2.96 \times 2.96$ spatial cells. Train and benchmark against baseline YOLOv8s/YOLO26s.
 
-### Module 5: Error Diagnosis (TIDE Metric Analysis) & Multi-Model Post-Processing
+### Module 5: Error Diagnosis (TIDE Metric Analysis)
 - **Role:** Implement fine-grained failure diagnosis and error decomposition.
-- **Key Deliverable:** Integrate TIDE metric decomposition (Classification, Localization, Both, Duplicate, Background, Missed error categories) across AI-TOD micro-scale bins to isolate the root drivers of performance loss between baseline and ablated models. Multi-model Weighted Boxes Fusion (WBF) and test-time augmentation (TTA) in `src/postprocess/`.
+- **Key Deliverable:** Integrate TIDE metric decomposition (Classification, Localization, Both, Duplicate, Background, Missed error categories) across AI-TOD micro-scale bins to isolate the root drivers of performance loss between baseline and ablated models.
 
 ### Module 6: Benchmarking Synthesis & Evaluation Matrix
 - **Role:** Common evaluation protocol audit, fairness checks, master benchmark synthesis table.

@@ -15,7 +15,7 @@ In accordance with official AI-TOD-v2 evaluation standards, instances are partit
 
 Operating protocol:
 - Resolution: $800 \times 800$ native pixels.
-- Evaluation confidence floor: $\text{conf} = 0.25$.
+- Evaluation confidence floor: $\text{conf} = 0.001$ (standard COCO 101-point integration protocol; operational deployment checks in [baseline_training_and_inference.md](baseline_training_and_inference.md) separately report $\text{conf} = 0.25$).
 - Post-processing: Native end-to-end for YOLO26s bipartite head; class-aware NMS ($\text{IoU}=0.70$) for YOLOv8s.
 - Slicing parameters (SAHI): $512 \times 512$ tile size, $0.20$ overlap ratio ($102\,\text{px}$).
 - Evaluator: Standardized `COCOeval` with closed boundary intervals.
@@ -44,23 +44,7 @@ Operating protocol:
 
 ---
 
-## 4. Multi-Model Weighted Boxes Fusion (WBF) Benchmark (2,804 Images)
-
-Evaluated under the official 101-point COCO integration protocol on AI-TOD-v2 validation set ($conf = 0.001$, $IoU_{\text{cluster}} = 0.50$):
-
-| Model / Ensemble Configuration | Weights | $AP_{\text{all}}$ | $AP_{50}$ | $AP_{75}$ | $\mathbf{AP_{vt}}$ (2–8px) | $\mathbf{AP_t}$ (8–16px) | $AP_s$ (16–32px) | $AP_m$ (32–64px) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **YOLOv8s Baseline** | — | 0.2689 | 0.5905 | 0.1993 | 0.0874 | 0.2507 | 0.3514 | **0.4644** |
-| **YOLO26s Baseline** | — | 0.2713 | 0.5900 | 0.1989 | **0.1437** | 0.2558 | 0.3428 | 0.4499 |
-| **YOLOv8s-P2 + NWD** | — | 0.2675 | 0.5892 | 0.1898 | 0.1117 | 0.2537 | 0.3379 | 0.4445 |
-| **YOLO26s-P2 + NWD** | — | 0.2667 | 0.5769 | 0.2036 | 0.1355 | 0.2554 | 0.3333 | 0.4533 |
-| *WBF: Baselines Pair* | 1.0, 1.0 | 0.2614 | 0.5699 | 0.1954 | 0.0962 | 0.2438 | 0.3486 | 0.4534 |
-| *WBF: P2+NWD Pair* | 1.0, 1.0 | 0.2601 | 0.5705 | 0.1996 | 0.1117 | 0.2446 | 0.3430 | 0.4501 |
-| **WBF: 4-Model Fleet Ensemble** | 1.0, 1.0, 1.2, 1.2 | **0.2753** | **0.5932** | **0.2185** | 0.1255 | **0.2599** | **0.3585** | 0.4594 |
-
----
-
-## 5. TIDE Detection Failure Analysis (2,804 Images, 75,082 Instances)
+## 4. TIDE Detection Failure Analysis (2,804 Images, 75,082 Instances)
 
 Oracle $\Delta AP_{50}$ attribution across the six mutually exclusive error modes:
 
@@ -73,9 +57,9 @@ Oracle $\Delta AP_{50}$ attribution across the six mutually exclusive error mode
 
 ---
 
-## 6. Empirical Findings & Architectural Insights
+## 5. Empirical Findings & Architectural Insights
 
-### 4.1 Sub-8-Pixel Recovery Dynamics ($AP_{vt}$)
+### 5.1 Sub-8-Pixel Recovery Dynamics ($AP_{vt}$)
 - **YOLO26s Architectural Superiority on Micro Targets:**
   YOLO26s achieves **14.37% $AP_{vt}$** and **39.98% $AP_{50,vt}$**, vastly outperforming YOLOv8s baseline (**8.74% $AP_{vt}$**, **25.64% $AP_{50,vt}$**)—an absolute increase of **+5.63 percentage points (+64.4% relative gain)** on sub-8px objects without requiring extra heads.
 - **P2 Stride-4 Head & NWD Loss on YOLOv8s:**
@@ -83,7 +67,7 @@ Oracle $\Delta AP_{50}$ attribution across the six mutually exclusive error mode
 - **NWD Distribution Modeling:**
   By modeling bounding boxes as 2D Gaussian distributions, NWD guarantees scale-smooth, non-zero gradient signals when ground truth and predicted boxes have zero pixel overlap, preventing gradient vanishing on microscopic targets.
 
-### 4.2 SAHI Throughput & Latency Dynamics
+### 5.2 SAHI Throughput & Latency Dynamics
 - **Elimination of NMS Bottlenecks:**
   YOLO26s baseline achieved the fastest SAHI slicing throughput (**6.27 FPS / 159.37 ms**), running ~8% faster than YOLOv8s baseline (5.77 FPS) and ~30% faster than YOLOv8s-P2+NWD (4.39 FPS).
 - **Patch Merging Efficiency:**
@@ -91,7 +75,7 @@ Oracle $\Delta AP_{50}$ attribution across the six mutually exclusive error mode
 
 ---
 
-## 7. Artifact Ledger
+## 6. Artifact Ledger
 
 All raw prediction files, JSON matrices, and precision-recall curves are archived locally in `evaluation_results_consolidated/output/`:
 - `micro_scale_benchmark_matrix.json`: Full nested dictionary of AP/AR metrics per model and category.

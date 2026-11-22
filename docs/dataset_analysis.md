@@ -58,6 +58,8 @@
 | **25th - 75th percentile** | 9.80 - 14.14 px | 9.38 - 14.14 px | 9.80 - 14.07 px |
 | **5th - 95th percentile** | 6.71 - 22.23 px | 6.00 - 22.45 px | 6.71 - 22.00 px |
 
+> Note: Benchmark evaluation filters out the 9 zero-dimension validation annotations ($w \le 0$ or $h \le 0$), evaluating on **75,082** valid non-degenerate ground-truth instances out of **75,091** raw validation annotations.
+
 ### Scale Bin Distribution
 
 | Scale Bin | Range (pixels) | Train Count (%) | Validation Count (%) | Trainval Count (%) |

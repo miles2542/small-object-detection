@@ -105,4 +105,4 @@ For a zero/missing AP reference, relative loss is **N/A**. Negative gaps mean im
 - [Dataset Analysis & Scale Diagnostic Report](dataset_analysis.md)
 - [Team Quickstart & Workflow Guide](team_quickstart.md)
 
-**Validation:** 26 test methods pass; Ruff checks pass. The genuine trained benchmark and scientific conclusion gate remains open pending trained checkpoint artifacts.
+**Validation:** Test suite and Ruff checks pass. The genuine 100-epoch trained benchmark and scientific conclusion gate is complete (see [Baseline Training & Inference Benchmark Report](benchmarks/baseline_training_and_inference.md)).
