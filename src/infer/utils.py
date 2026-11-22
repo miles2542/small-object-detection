@@ -47,18 +47,27 @@ def parse_cuda_device_index(device: str = "cpu") -> int | None:
 
 def get_peak_memory_mb(device: str = "cpu") -> float:
     """Retrieve peak memory consumption in megabytes (GPU VRAM or CPU RAM)."""
-    dev_idx = parse_cuda_device_index(device)
-    if dev_idx is not None:
-        return float(torch.cuda.max_memory_allocated(dev_idx) / (1024 * 1024))
-    process = psutil.Process()
-    return float(process.memory_info().rss / (1024 * 1024))
+    try:
+        dev_idx = parse_cuda_device_index(device)
+        if dev_idx is not None and torch.cuda.is_available():
+            return float(torch.cuda.max_memory_allocated(dev_idx) / (1024 * 1024))
+    except (RuntimeError, ValueError):
+        pass
+    try:
+        process = psutil.Process()
+        return float(process.memory_info().rss / (1024 * 1024))
+    except (psutil.Error, OSError):
+        return 0.0
 
 
 def reset_peak_memory(device: str = "cpu") -> None:
     """Reset peak memory tracking counters if supported on the device."""
-    dev_idx = parse_cuda_device_index(device)
-    if dev_idx is not None:
-        torch.cuda.reset_peak_memory_stats(dev_idx)
+    try:
+        dev_idx = parse_cuda_device_index(device)
+        if dev_idx is not None and torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats(dev_idx)
+    except (RuntimeError, ValueError):
+        pass
 
 
 def build_category_mapping(
