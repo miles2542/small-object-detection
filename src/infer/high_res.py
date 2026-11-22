@@ -195,6 +195,7 @@ def export_high_res_predictions(
     image_root: Path | None = None,
     image_ids: list[int] | None = None,
     device: str = "cpu",
+    category_map: dict[int, int] | None = None,
     smoke: bool = False,
     sample_limit: int | None = None,
 ) -> dict[str, Any]:
@@ -220,7 +221,12 @@ def export_high_res_predictions(
     coco_gt = json.loads(resolved_ann.read_text(encoding="utf-8"))
     images_by_id = {img["id"]: img for img in coco_gt["images"]}
 
-    selected_ids = resolved_ids if image_ids is None else image_ids
+    if image_ids is not None:
+        selected_ids = image_ids
+    elif resolved_ids is not None:
+        selected_ids = resolved_ids
+    else:
+        selected_ids = list(images_by_id.keys())
     if sample_limit is not None:
         selected_ids = selected_ids[:sample_limit]
     if not selected_ids:
@@ -230,6 +236,7 @@ def export_high_res_predictions(
         weights=weights,
         device=device,
         config=cfg,
+        category_map=category_map,
         smoke=smoke,
     )
 
@@ -331,6 +338,7 @@ def benchmark_resolutions(
     annotations: Path | None = None,
     image_root: Path | None = None,
     device: str = "cpu",
+    category_map: dict[int, int] | None = None,
     smoke: bool = False,
     sample_limit: int | None = None,
 ) -> dict[str, Any]:
@@ -370,6 +378,7 @@ def benchmark_resolutions(
             image_root=image_root,
             image_ids=test_ids,
             device=device,
+            category_map=category_map,
             smoke=smoke,
         )
         benchmark_summary["resolutions"][str(res)] = {
