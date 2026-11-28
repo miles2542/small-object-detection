@@ -56,7 +56,7 @@ For training, the converter clips boxes to image bounds, rejects invalid boxes, 
 A stride of 8 places an 8 px object across roughly one feature-map position per axis. A stride of 4 gives it roughly two positions per axis. Localization is just as sensitive. For two squares of side length $s$ displaced by $d$ pixels on both axes, their intersection over union (IoU) is
 
 ```math
-\operatorname{IoU}(s,d)=\frac{(s-d)^2}{2s^2-(s-d)^2}, \qquad 0\le d\le s.
+\mathrm{IoU}(s,d)=\frac{(s-d)^2}{2s^2-(s-d)^2}, \qquad 0\leq d\leq s.
 ```
 
 A 2 px diagonal shift gives **0.47 IoU** for a 10 px square and **0.92 IoU** for a 100 px square. This motivates testing a finer feature grid and a loss that still compares box centers and sizes when overlap is small.
