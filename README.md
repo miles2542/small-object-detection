@@ -1,109 +1,313 @@
-## Installation & Setup
+<h1 align="center">DSEB 65A - Group 1 - Tiny Object Detection in Aerial Imagery</h1>
 
-Manage dependencies with `uv`:
+Aerial imagery makes it possible to survey roads, buildings, and coastlines in a single frame, but people and vehicles may occupy only a few pixels. Downsampling can compress these objects into roughly one feature-map cell, and a small box shift can determine whether a detection counts as correct. This project starts by measuring the scale and class distribution of AI-TOD-v2, then benchmarks two YOLO detectors, tests ways to preserve spatial detail during training and inference, and uses size-specific metrics and error analysis to explain the accuracy and latency trade-offs.
 
-```powershell
-# Sync project virtual environment
-uv sync
+<p align="center">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white">
+  <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-Training-EE4C2C?style=flat-square&amp;logo=pytorch&amp;logoColor=white">
+  <img alt="Ultralytics YOLO" src="https://img.shields.io/badge/Ultralytics-YOLO-3B5CCC?style=flat-square&amp;logo=ultralytics&amp;logoColor=white">
+  <img alt="Kaggle dual Tesla T4" src="https://img.shields.io/badge/Kaggle-Dual%20T4-086A91?style=flat-square&amp;logo=kaggle&amp;logoColor=white">
+  <img alt="uv package manager" src="https://img.shields.io/badge/uv-Environment-6844A3?style=flat-square&amp;logo=uv&amp;logoColor=white">
+</p>
 
-# Recommended: Activate virtual environment
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# Windows Command Prompt:
-.venv\Scripts\activate.bat
-# Linux / macOS:
-source .venv/bin/activate
+## Table of Contents
+
+1. [Project Workflow](#project-workflow)
+2. [Dataset and Preparation](#dataset-and-preparation)
+3. [Model Design and Interventions](#model-design-and-interventions)
+4. [Evaluation Protocol](#evaluation-protocol)
+5. [Results and Interpretation](#results-and-interpretation)
+6. [End-to-End Pipeline Execution](#end-to-end-pipeline-execution)
+7. [Repository Map and Supplementary Notes](#repository-map-and-supplementary-notes)
+8. [Authors and License](#authors-and-license)
+
+## Project Workflow
+
+We train both detector families on the same official training partition and score them on the same validation images. The pipeline first establishes what the models see, then varies the detection head, loss, or inference path. The final stages preserve the original image coordinates so the accuracy, inference costs, and error types are comparable.
+
+[![Six-stage workflow with aerial annotations, split counts, prediction grids, inference paths, AP size tiers, and sample TIDE errors](assets/readme/project_flow.png)](assets/readme/project_flow.png)
+
+## Dataset and Preparation
+
+### What the detectors see
+
+AI-TOD-v2 contains 800 × 800 aerial frames. Its eight categories are airplane, bridge, storage tank, ship, swimming pool, vehicle, person, and windmill. Each COCO-format annotation associates an image and category ID with a bounding box in source pixels. We describe scale using the square root of the box area, or the side length of an equal-area square.
+
+In the train-plus-validation audit, the median target scale is **11.83 px** and **86.54%** of valid boxes are at most 16 px by that measure. Vehicles make up **87.47%** of raw annotations, while windmills account for **0.07%**. The detector must preserve enough detail for tiny targets while learning classes with far fewer examples. The dataset analysis gives the class-by-size counts and box geometry, and the upstream repository provides the dataset release. [Dataset analysis](docs/dataset_analysis.md) · [AI-TOD-v2 upstream](https://github.com/Chasel-Tsui/mmdet-aitod)
+
+![Four aerial targets shown in native context and at pixel-level zoom](docs/figures/aitodv2_scale_montage.png)
+
+*The montage uses exclusive size ranges for display and omits seven targets larger than 64 px. Benchmark AP uses the closed area ranges defined in the evaluation protocol.*
+
+### How the splits are built
+
+| Data | Images | Raw annotations | Valid boxes | Role |
+| --- | ---: | ---: | ---: | --- |
+| Official training partition | 11,214 | 301,534 | 301,494 | Fit model weights |
+| Official validation partition | 2,804 | 75,091 | 75,082 | Evaluate the reported comparisons |
+| Train + validation audit | 14,018 | 376,625 | 376,576 | Describe class and size distributions |
+
+The full pipeline takes all images from each official partition. The mini workflow selects **1,000 train** and **200 validation** images from their respective partitions with seed **42**. It samples whole frames, keeping the objects in one scene together. It seeds images containing rare classes first, then greedily adds images that make the subset's class frequencies and size-bin frequencies closer to those of the parent split. Sampling uses five exclusive bins with cutoffs at 8, 16, 32, and 64 px. The score weights class-frequency error twice as heavily as size-frequency error. The resulting distributions show how closely the development subset represents the parent split. [Subset sampler](src/data/subset.py) · [Stratification audit](src/eval/audit.py)
+
+For training, the converter clips boxes to image bounds, rejects invalid boxes, maps class names to the eight YOLO IDs, and writes normalized center coordinates, width, and height for each image. Evaluation uses the original COCO image and category IDs with pixel-space boxes. This lets predictions from native, upscaled, and sliced inference be scored against the same validation ground truth. [COCO-to-YOLO converter](src/data/converter.py)
+
+### Why a few pixels matter
+
+A stride of 8 places an 8 px object across roughly one feature-map position per axis. A stride of 4 gives it roughly two positions per axis. Localization is just as sensitive. For two squares of side length $s$ displaced by $d$ pixels on both axes, their intersection over union (IoU) is
+
+```math
+\operatorname{IoU}(s,d)=\frac{(s-d)^2}{2s^2-(s-d)^2}, \qquad 0\le d\le s.
 ```
 
-Once activated, run `sod` directly:
-```powershell
-sod --help
+A 2 px diagonal shift gives **0.47 IoU** for a 10 px square and **0.92 IoU** for a 100 px square. This motivates testing a finer feature grid and a loss that still compares box centers and sizes when overlap is small.
+
+## Model Design and Interventions
+
+### Full-frame baselines
+
+At 800 × 800 input, both baselines predict from P3, P4, and P5, whose spatial grids are 100 × 100, 50 × 50, and 25 × 25. The backbone extracts features at increasingly coarse strides. The neck passes coarse context down to finer grids through upsampling and concatenation, then sends the fused detail back toward the coarser grids. A detection head predicts boxes and classes at all three scales.
+
+**YOLOv8s** uses C2f blocks and spatial pyramid pooling fast (SPPF). It learns class scores and box-side distributions through separate branches. Task-Aligned Assignment selects positive examples during training. At inference, it decodes the distributions into boxes and uses class-aware non-maximum suppression (NMS) to remove redundant detections. The upstream overview describes the YOLOv8 family. [Ultralytics YOLOv8](https://docs.ultralytics.com/models/yolov8/)
+
+[![YOLOv8s input frame, C2f backbone, P3–P5 feature fusion, decoupled head, and NMS-filtered sample output](assets/readme/yolov8s_architecture.png)](assets/readme/yolov8s_architecture.png)
+
+**YOLO26s** uses C3k2 blocks, SPPF, and C2PSA attention. It regresses box distances directly and trains one-to-many and one-to-one branches. The native end-to-end inference path uses the one-to-one branch and selects top-scoring detections without a separate NMS pass. Its comparison with YOLOv8s measures the effect of changing detector generations together, including the backbone, head, and assignment strategy. The upstream overview explains Small-Target-Aware Label Assignment (STAL) and the inference modes. [Ultralytics YOLO26](https://docs.ultralytics.com/models/yolo26/)
+
+[![YOLO26s input frame, C3k2 backbone with C2PSA, P3–P5 feature fusion, dual training heads, and one-to-one sample output](assets/readme/yolo26s_architecture.png)](assets/readme/yolo26s_architecture.png)
+
+*Both figures show the same AI-TOD-v2 validation frame and a selection of actual detections from the corresponding COCO-pretrained checkpoint. These panels illustrate the flow from pixels to boxes. The results below use the AI-TOD-v2-trained checkpoints.*
+
+### Where we intervene
+
+The experiments test whether the detector benefits from a finer prediction grid during training, a larger full-frame input, or overlapping tiles at inference. Weighted Boxes Fusion is also available for combining prediction streams after inference.
+
+[![Four illustrated paths for P2 plus NWD training, whole-frame upscaling, SAHI slicing, and optional Weighted Boxes Fusion](assets/readme/experiment_paths.png)](assets/readme/experiment_paths.png)
+
+#### Training with P2 and NWD
+
+P2 taps a stride-4 backbone stage, fuses it with the top-down neck, and produces a 200 × 200 prediction grid. It adds that grid to P3–P5. NWD changes box supervision. Represent each box with the vector of its center and half-sizes, $u=(x,y,w/2,h/2)$. For the corresponding axis-aligned Gaussians, the Wasserstein distance is the Euclidean distance between the vectors. The training code blends the resulting NWD loss with Complete IoU (CIoU).
+
+```math
+L_{\mathrm{NWD}}=1-\exp\!\left(-\frac{\lVert u_{\mathrm{pred}}-u_{\mathrm{gt}}\rVert_2}{C}\right),\qquad
+L_{\mathrm{box}}=\alpha L_{\mathrm{CIoU}}+(1-\alpha)L_{\mathrm{NWD}},
+\quad \alpha=0.5,\ C=12.8\,\mathrm{px}.
 ```
 
-*Tip for Windows users:* You can also run the root wrapper directly without activating the environment:
+The reported P2 + NWD variants apply both changes together. The model configurations show the new P2 connections, and the loss bridge shows how the blend is evaluated in pixel space while retaining the auxiliary regression term. The CLI option `--nwd-ratio` sets the CIoU weight. [P2 model configurations](configs/models) · [Training loss bridge](src/models/loss_bridge.py)
+
+#### Changing the inference input
+
+- **Full-frame upscaling** feeds a 1280 × 1280 image to the same 800 px-trained checkpoints. A target covers a larger area on the input grid while keeping the surrounding scene visible. The inference code maps predictions back to the source frame.
+- **Slicing Aided Hyper Inference (SAHI)** runs the detector on 512 × 512 tiles and a full-frame pass. Tile predictions are shifted to their source coordinates and merged per class with GreedyNMM at merge IoU 0.60. This cross-tile merge also applies to YOLO26s.
+
+![SAHI geometry with four 512 px tiles, a 224 px edge-aligned overlap and an example object at a tile boundary](docs/figures/sahi_slicing_illustration.png)
+
+*The configured overlap of 0.20 gives* **102 px nominal overlap** *after rounding down. Edge alignment places the second tile at* **800 − 512 = 288 px**, *making the realized overlap* **512 − 288 = 224 px** *on each axis.*
+
+The inference notes describe the resize and slice settings, plus how the timers and prediction exports are implemented. [SAHI and high-resolution inference notes](docs/sahi_sliced_inference.md)
+
+#### Optional prediction fusion
+
+**Weighted Boxes Fusion (WBF)** groups overlapping boxes of the same class from aligned detector outputs or test-time augmentations and uses weighted coordinates to produce a single representative box per group. The reported benchmark covers the two inference strategies and the P2 + NWD intervention. It leaves WBF accuracy and latency unmeasured. The fusion implementation documents the grouping and weighting rules. [Weighted Boxes Fusion implementation](src/postprocess/wbf.py)
+
+## Evaluation Protocol
+
+**AP** is COCO average precision across ten IoU thresholds from 0.50 to 0.95 and 101 recall points. **AP50** and **AP75** use single IoU thresholds. The evaluation retains candidates down to a confidence of 0.001 and caps AP at 1,500 detections per image under the AI-TOD protocol. Predictions and ground truth use original image coordinates.
+
+| Metric | Ground-truth area (px²) | Equivalent square side |
+| --- | ---: | ---: |
+| APvt · very tiny | [0, 64] | ≤8 px |
+| APt · tiny | [64, 256] | 8–16 px |
+| APs · small | [256, 1,024] | 16–32 px |
+| APm · medium | [1,024, 10¹⁰] | ≥32 px |
+
+Exact boundaries belong to both adjacent AP bins. All-scale AP averages across supported classes and IoU thresholds. The evaluator drops invalid annotations and keeps the original image and category IDs. The evaluation guide explains boundary membership, image coverage, and how the evaluator checks the annotation and prediction files. [Evaluation guide](docs/evaluation/README.md)
+
+To understand where AP is lost, we also run TIDE. It estimates the AP50 gain from fixing each of six error types independently. We read these oracle gains alongside end-to-end inference latency, so an accuracy gain can be weighed against the time spent preparing, processing, and merging detections.
+
+## Results and Interpretation
+
+### 1. Overall AP masks the smallest-object gap
+
+We begin with the native 800 px input to see whether aggregate AP reflects performance at the smallest scale. Validation AP is shown on a 0–1 scale. From medium to very tiny, AP falls by 81.2% for YOLOv8s and 68.1% for YOLO26s. At the very-tiny scale, YOLO26s leads YOLOv8s by **5.63 percentage points**, compared with a **0.24 percentage-point** difference in all-scale AP.
+
+| 800 px full-frame configuration | AP | AP50 | AP75 | APm | APs | APt | APvt |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| YOLOv8s | 0.2689 | 0.5905 | 0.1993 | 0.4644 | 0.3514 | 0.2507 | 0.0874 |
+| YOLO26s | **0.2713** | 0.5900 | 0.1989 | 0.4499 | 0.3428 | 0.2558 | **0.1437** |
+| YOLOv8s-P2 + NWD | 0.2675 | 0.5892 | 0.1898 | 0.4445 | 0.3379 | 0.2537 | 0.1117 |
+| YOLO26s-P2 + NWD | 0.2667 | 0.5769 | 0.2036 | 0.4533 | 0.3333 | 0.2554 | 0.1355 |
+
+P2 + NWD increases YOLOv8s APvt by **2.43 pp** (27.8% relative) and decreases YOLO26s APvt by **0.82 pp**. Both configurations have slightly lower overall AP than their baselines. The combined intervention and training recipe leave the individual contributions of P2 and NWD unresolved. The full validation matrix records the size-bin scores and timing for each model variant. [Full validation matrix](docs/benchmarks/micro_scale_evaluation_matrix.md)
+
+### 2. Can higher-resolution inference close the gap?
+
+We next change how the same trained checkpoints see the image. Whole-frame resizing keeps the surrounding scene in view. Slicing changes the context seen by each prediction and adds a merge step.
+
+| Full-image inference pipeline | AP | AP50 | AP75 | APt | APvt | ms/image | FPS | Wall time (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| YOLOv8s · 800 | 0.2689 | 0.5905 | 0.1993 | 0.2507 | 0.0874 | 42.1 | 23.8 | 118.0 |
+| YOLO26s · 800 | 0.2713 | 0.5900 | 0.1989 | 0.2558 | **0.1437** | **38.2** | **26.2** | **107.1** |
+| YOLOv8s · 1280 | 0.2703 | 0.5901 | 0.2058 | 0.2641 | 0.1049 | 155.9 | 6.41 | 437.2 |
+| YOLO26s · 1280 | **0.2721** | 0.5965 | 0.2055 | 0.2718 | 0.1215 | 71.1 | 14.07 | 199.3 |
+| YOLOv8s · SAHI | 0.2283 | 0.5177 | 0.1564 | 0.2073 | 0.0646 | 173.2 | 5.77 | **485.69** |
+| YOLO26s · SAHI | 0.2338 | 0.5201 | 0.1649 | 0.2110 | 0.0966 | 159.4 | 6.27 | **446.88** |
+
+The wall-time column covers the reported 2,804-image inference workload. The SAHI timer spans slicing, tile and full-frame prediction, coordinate remapping and merging. JSON serialization and subsequent COCO/TIDE evaluation sit outside that timed call. The matrix also lists evaluator timings and separate SAHI runs for the P2 models. YOLO26s-P2 + NWD with SAHI takes **534.36 s**. The timing matrix records the full-validation runs, and the timer implementation defines the measured interval. [SAHI timer](src/infer/sahi.py) · [Timing matrix](docs/benchmarks/micro_scale_evaluation_matrix.md)
+
+Upscaling to 1280 raises YOLOv8s APvt by **1.75 pp** and lowers YOLO26s APvt by **2.22 pp**. YOLO26s at 1280 gives the highest overall AP by a margin of 0.08 pp over its 800 px baseline, with throughput falling from 26.2 to 14.07 FPS. SAHI lowers overall and very-tiny AP for both baselines. Reduced crop context, truncated boundary objects and merge errors are possible explanations. The reported study tests one tile and overlap setting.
+
+![Speed versus very-tiny AP, with full pipeline measurements and inference-only P2 measurements in separate panels](assets/readme/speed_accuracy.png)
+
+*The report lists **55.4 ms/image (18.0 FPS)** for YOLOv8s-P2 + NWD and **51.0 ms/image (19.6 FPS)** for YOLO26s-P2 + NWD. Those are inference-only pass measurements. The full-frame and SAHI numbers above describe the full-image inference pipeline.*
+
+### 3. Very-tiny errors increasingly involve localization and classification
+
+TIDE groups detection failures into localization, classification, combined localization and classification, duplicates, background, and missed detections. The analysis uses foreground IoU 0.50 and background IoU 0.10. The upstream TIDE project defines the independent corrections used to estimate each oracle gain. [TIDE](https://github.com/dbolya/tide)
+
+![TIDE oracle gains by size for YOLOv8s, showing rising localization and classification impact at the smallest scale](assets/readme/tide_scale.png)
+
+| YOLOv8s baseline size | TIDE AP50 | Localization (pp) | Classification (pp) | Background (pp) | Missed (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Medium | 0.48389 | 1.854 | 0.010 | 18.713 | 9.290 |
+| Small | 0.47797 | 2.086 | 1.050 | 19.809 | 7.020 |
+| Tiny | 0.51668 | 8.125 | 0.957 | 14.748 | 4.009 |
+| Very tiny | 0.13763 | **10.672** | **7.474** | **16.786** | 6.340 |
+
+From tiny to very tiny, TIDE AP50 falls from **0.51668 to 0.13763**. Localization becomes a substantially larger bottleneck and exceeds missed detections on very-tiny objects. Classification rises sharply too, and background remains the largest very-tiny oracle gain. The missed-detection pattern is non-monotonic and peaks in the medium bin. This size-specific conclusion comes from the report's YOLOv8s analysis. The repository TIDE guide documents how to read the oracle and error-count outputs. [Repository TIDE guide](docs/evaluation/failure_analysis.md)
+
+Across all sizes, P2 + NWD reduces localization oracle gain from **9.905 to 8.422 pp** in YOLOv8s and **8.169 to 6.454 pp** in YOLO26s. For YOLO26s, duplicate gain rises from **0.762 to 1.531 pp** and missed gain from **2.910 to 3.736 pp** as TIDE AP50 falls from **0.58996 to 0.57695**. The repository also reports error-event shares using exclusive area bins, with size taken from the linked ground truth or prediction depending on error type. These shares measure counts, while the oracle figures measure impact on AP50. [Error-event shares](docs/figures/failure_by_size.png)
+
+### 4. Transfer check on VisDrone2019-DET
+
+On the **548-image VisDrone2019-DET validation** split, the zero-shot evaluation maps people to `person` and cars, vans, trucks and buses to `vehicle` under `strict_4wheel`. Across the four checkpoints, full-frame 1280 inference outperforms 512 px SAHI with **35.60–59.35 ms/image** versus **189.26–238.78 ms/image**. YOLO26s at 1280 reaches **0.3411 AP** and **0.6217 AP50**. Results apply to that two-class mapping and its 31,009 eligible ground-truth instances. The transfer adapter implements that mapping and the ignored-region rules. [VisDrone adapter](src/data/visdrone.py)
+
+### Conclusion
+
+**YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt and fastest full-image pipeline among the reported settings. The gain from extra pixels or a finer head depends on the detector. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
+
+## End-to-End Pipeline Execution
+
+The commands prepare AI-TOD-v2, train the baseline and P2 variants, then export and score predictions. They use PowerShell and the `sod` CLI. Install Python 3.10+ and `uv`. GPU examples use CUDA device `0`, and the mini-split sanity check runs on CPU.
+
+<details>
+<summary><strong>Click to expand full execution workflow</strong></summary>
+
+Run the commands from the repository root after cloning. Datasets, checkpoints, and generated results are stored in Git-ignored folders.
+
+### 1. Install and prepare data
+
 ```powershell
-.\sod --help
+git clone https://github.com/miles2542/small-object-detection.git
+cd small-object-detection
+uv sync --locked
+uv run sod --help
 ```
 
-For platform-specific execution profiles (Local CPU, RTX 3060 CUDA, Kaggle Dual T4) and downstream track integration, refer to the [Team Quickstart & Handoff Guide](docs/team_quickstart.md).
-
----
-
-## Unified CLI (`sod`)
-
-The command-line interface provides end-to-end tooling for data ingestion, benchmarking, training, and evaluation. Detailed walkthrough and parameter flags are documented in [`docs/team_quickstart.md`](docs/team_quickstart.md).
+For a pip-based setup, activate a Python virtual environment and run `python -m pip install -r requirements.txt`, followed by `python -m pip install --no-deps -e .` to register the CLI. Then invoke `sod` directly in the remaining commands. The requirements file exports the locked runtime dependencies with platform and Python version markers. [Pip requirements](requirements.txt)
 
 ```powershell
-# Top-level commands
-sod --help
+uv run sod data download --dataset aitod-v2 --splits train --splits val
+uv run sod data prepare --train-size 1000 --val-size 200 --seed 42 --no-placeholders --output-dir data/ai-tod-v2/splits/mini --config-yaml configs/aitod_mini.yaml
 ```
 
-### 1. Data Ingestion & Preparation
+The mini split is for development. For the full benchmark, request the official counts so the sampler takes all images in each partition. Both examples use `--no-placeholders`. Verify that the full preparation copied or already contains every source frame before training, especially if an earlier run used placeholder images. The EDA step writes refreshed plots and statistics to a run directory.
 
 ```powershell
-# Primary: Download full AI-TOD-v2 dataset splits for complete training sweeps
-sod data download --dataset aitod-v2 --splits train val
-
-# Prepare full dataset (writes configs/aitod_full.yaml)
-sod data prepare --train-size 0 --val-size 0 --output-dir data/ai-tod-v2/splits/full --config-yaml configs/aitod_full.yaml
-
-# Quick local testing: Download sample subset and generate 1,000-image development split
-sod data download --dataset aitod-v2 --sample-only --sample-count 500
-sod data prepare --train-size 1000 --val-size 200 --output-dir data/ai-tod-v2/splits/mini --config-yaml configs/aitod_mini.yaml
-
-# Run exploratory data analysis and generate diagnostic plots in assets/eda/
-sod data eda
+uv run sod data prepare --train-size 11214 --val-size 2804 --no-placeholders --output-dir data/ai-tod-v2/splits/full --config-yaml configs/aitod_full.yaml
+New-Item -ItemType Directory -Force runs/eda | Out-Null
+uv run sod data eda --figures-dir runs/eda/figures --report-path runs/eda/dataset_analysis.md --summary-path runs/eda/summary.json
 ```
 
-### 2. Runtime & Hardware Profiling
+### 2. Train or provide eight-class checkpoints
 
 ```powershell
-# Benchmark YOLOv8s vs. YOLO26s latency, throughput, SAHI tiling, and RAM usage
-sod bench runtime --img-size 800
+# CPU sanity check on the mini split
+uv run sod train run --model yolov8s --config configs/aitod_mini.yaml --epochs 1 --fraction 0.05 --device cpu --save-dir runs/train/v8-mini
+
+# Full-data CLI examples, once per detector
+uv run sod train run --model yolov8s --config configs/aitod_full.yaml --epochs 100 --device 0 --batch-size 16 --save-dir runs/train/v8-full
+uv run sod train run --model yolo26s --config configs/aitod_full.yaml --epochs 100 --device 0 --batch-size 16 --save-dir runs/train/26-full
+
+# Verify a P2 topology and train with the hybrid loss
+uv run sod model verify --config configs/models/yolov8s-p2.yaml --imgsz 800
+uv run sod train run --model configs/models/yolov8s-p2.yaml --pretrained yolov8s --config configs/aitod_full.yaml --epochs 100 --device 0 --batch-size 16 --nwd --nwd-ratio 0.5 --nwd-constant 12.8 --save-dir runs/train/v8-p2-nwd
+uv run sod train run --model configs/models/yolo26s-p2.yaml --pretrained yolo26s --config configs/aitod_full.yaml --epochs 100 --device 0 --batch-size 16 --nwd --nwd-ratio 0.5 --nwd-constant 12.8 --save-dir runs/train/26-p2-nwd
 ```
-Detailed performance profiling is documented in [`docs/benchmarks/runtime_profiling.md`](docs/benchmarks/runtime_profiling.md).
 
-### 3. Model Training & Cloud GPU Execution
+Use `weights/best.pt` under each run directory, or supply the corresponding team checkpoint. The study used 100 epochs at 800 px on Kaggle dual Tesla T4s with AdamW, cosine decay and batch size 16. The final report lists an initial LR of 0.001 for baselines and 0.0005 for P2 + NWD. The local CLI examples use their installed Ultralytics training defaults. To match a historical checkpoint run, obtain the corresponding weights and resolved training settings from its run artifacts. The repository includes the Kaggle training and continuation runners and a separate write-up of the calibration trials. The Kaggle section explains credentials and artifact retrieval, and the baseline training notes record the original calibration runs. [Kaggle setup and artifact retrieval](docs/team_quickstart.md#2-kaggle-cloud-gpu-api-setup) · [Baseline training notes](docs/benchmarks/baseline_training_and_inference.md)
 
-The training CLI auto-detects compute hardware: selecting CUDA GPU (`0`) and batch size 16 if available, otherwise falling back to CPU and batch size 4.
+### 3. Export, evaluate and inspect failures
+
+Use fresh output directories. Direct checkpoint evaluation records prepared ground truth and the prediction export. For separately exported full-frame or SAHI predictions, pass the exact source annotations used during export to `eval run`.
 
 ```powershell
-# Primary: Cloud Kaggle Dual-T4 GPU training ($136.4x speedup, 1,000 images in ~16s/epoch)
-sod bench kaggle scaffold --epochs 10 --batch-size 16
-sod bench kaggle push
-sod bench kaggle status
-sod bench kaggle output
+$v8 = "runs/train/v8-full/weights/best.pt"
+$v26 = "runs/train/26-full/weights/best.pt"
+$v8p2 = "runs/train/v8-p2-nwd/weights/best.pt"
+$data = "configs/aitod_full.yaml"
+$gt = "data/ai-tod-v2/annotations/aitod_val.json"
+$images = "data/ai-tod-v2/splits/full/images/val"
 
-# Local CUDA training (e.g. RTX 3060 laptop)
-sod train run --model yolo26s --config configs/aitod_full.yaml --epochs 10
+# Baseline AP and a same-protocol comparison
+uv run sod eval run --weights $v8 --data $data --split val --device 0 --output-dir runs/eval/v8-native
+uv run sod eval run --weights $v26 --data $data --split val --device 0 --output-dir runs/eval/26-native
+uv run sod eval compare --run v8=runs/eval/v8-native --run y26=runs/eval/26-native --image-root $images --output-dir runs/eval/native-comparison
 
-# Local CPU sanity check
-sod train run --model yolov8s --config configs/aitod_mini.yaml --epochs 1 --fraction 0.05
+# Compare the baseline and P2 + NWD error profiles
+uv run sod eval run --weights $v8p2 --data $data --split val --device 0 --output-dir runs/eval/v8-p2-nwd
+uv run sod eval failures --ground-truth runs/eval/v8-native/ground_truth.json --model baseline=runs/eval/v8-native/prediction_export/predictions.json --model p2nwd=runs/eval/v8-p2-nwd/prediction_export/predictions.json --image-root $images --output-dir runs/eval/v8-p2-errors
+
+# Full-frame upscaling and SAHI using identical validation images
+uv run sod infer run --weights $v8 --data $gt --image-root $images --img-size 1280 --device 0 --output-dir runs/infer/v8-1280
+uv run sod infer sahi --weights $v8 --data $gt --image-root $images --slice-size 512 --overlap 0.20 --postprocess GREEDYNMM --iou 0.60 --full-frame --device 0 --output-dir runs/infer/v8-sahi
+uv run sod eval run --data $gt --predictions runs/infer/v8-1280/predictions.json --output-dir runs/eval/v8-1280
+uv run sod eval run --data $gt --predictions runs/infer/v8-sahi/predictions.json --output-dir runs/eval/v8-sahi
 ```
 
-### 4. Size-Based Evaluation
+Repeat the inference commands with `$v26` and distinct run names. Use the P2 checkpoint paths in `eval run` for their full-frame AP. Use `infer run --img-size 800` for a timed native inference pass or `infer bench --help` to inspect the multi-resolution sweep. For the CPU sanity check, use the mini checkpoint and `configs/aitod_mini.yaml` in the direct checkpoint evaluation. Generic pretrained checkpoints use `--smoke` for partial-vocabulary diagnostics. The evaluation baseline notes explain how those smoke runs differ from the eight-class benchmark. [Smoke benchmark provenance](docs/evaluation_baselines.md)
+
+| Artifact | What to inspect |
+| --- | --- |
+| `predictions.json` and `manifest.json` | COCO detections, export settings, image coverage and latency for `infer` runs |
+| `evaluation/metrics.json` and `evaluation/curves.npz` | AP/AR by size and class, support and precision–recall tensors |
+| `analysis.json` and `comparison.md` | Matched-protocol comparisons and class-controlled size gaps |
+| `failure_analysis.json` and `report.md` | TIDE oracle gains, event composition and comparability warnings |
+| `failure_gallery.png` | Representative errors when `--image-root` is supplied |
+
+`eval failures` generates global TIDE oracle gains and groups error events by size. The size-specific oracle gains in the results above come from the report's size-filtered TIDE analysis.
+
+Optional WBF can reuse the two native prediction streams above. Use the same image IDs and class mapping and keep the confidence floor low for ranked-AP evaluation.
 
 ```powershell
-sod eval run --help
-
-# Genuine eight-class AI-TOD checkpoint: export predictions and evaluate
-sod eval run --weights runs/train/yolov8s_aitod_mini/weights/best.pt --data configs/aitod_mini.yaml --split val --output-dir runs/eval/yolov8s_trained
-
-# Reuse saved predictions with their exact COCO ground-truth JSON
-sod eval run --data runs/eval/input_audit/mini_val_ground_truth.json --predictions runs/eval/yolo26s_smoke/predictions.json --smoke --output-dir runs/eval/yolo26s_json
+uv run sod postprocess fuse --input runs/eval/v8-native/prediction_export/predictions.json --input runs/eval/26-native/prediction_export/predictions.json --iou-threshold 0.50 --conf-threshold 0.001 --output runs/ensemble/v8-26.json
+uv run sod eval run --data $gt --predictions runs/ensemble/v8-26.json --output-dir runs/eval/v8-26-wbf
 ```
 
-Use a fresh output directory for each run. `--smoke` explicitly permits pretrained partial-vocabulary diagnostics; these do not establish trained AI-TOD baseline performance. `--confidence` changes fixed-confidence precision/recall while leaving the AP ranking unchanged. Saved-prediction mode needs no model inference or local image directory.
+</details>
 
-The CLI saves full image coverage, provenance, AP/AR, per-class size metrics and PR tensors. See the [evaluation guide](docs/evaluation/README.md) for the protocol, validation evidence, figures and benchmark handoff status.
+## Repository Map and Supplementary Notes
 
-### 5. Saved-Run Analysis and Handoff
+[![Annotated repository tree with implementation, configurations, benchmark evidence, assets, tests, and local outputs](assets/readme/repository_map.png)](assets/readme/repository_map.png)
 
-```powershell
-sod eval compare --help
+The main pipeline lives in `src/`. Dataset and model settings are in `configs/`, the Kaggle runners are in `kaggle/`, and the written experiment records are in `docs/`. The notes below provide extra detail for auditing or extending the study.
 
-# Compare two complete CLI evaluation runs; no inference is repeated.
-sod eval compare --run YOLOv8s=runs/eval/v8_full --run YOLO26s=runs/eval/26_full --output-dir runs/eval/full_analysis --image-root data/ai-tod-v2/splits/full/images/val
-```
+- For the complete experimental write-up and findings, see the [Group 1 final project report](DSEB%2065A_Group%201_Final%20Project%20Report.docx).
+- For per-class counts, size distributions, and examples of bounding-box geometry, see the [dataset analysis](docs/dataset_analysis.md).
+- For checks on image IDs, evaluation bins, and which AP artifacts are comparable, see the [evaluation guide](docs/evaluation/README.md) and [baseline run notes](docs/evaluation_baselines.md).
+- For the full validation score and timing matrix, plus the timing scopes used during development, see the [micro-scale evaluation matrix](docs/benchmarks/micro_scale_evaluation_matrix.md) and [runtime profiling notes](docs/benchmarks/runtime_profiling.md).
+- For training-job setup, checkpoint retrieval, and throughput measurements, see the [Kaggle quickstart](docs/team_quickstart.md#2-kaggle-cloud-gpu-api-setup), [baseline training notes](docs/benchmarks/baseline_training_and_inference.md), and [training throughput notes](docs/benchmarks/training_throughput_profiling.md).
+- For interpreting each failure category and distinguishing error frequencies from oracle AP gains, see the [TIDE guide](docs/evaluation/failure_analysis.md).
 
-Run `sod eval run` first to create the two input directories. Analysis checks matching GT/protocol/export settings and reproduces saved metrics, then writes AP comparisons, signed class-controlled size gaps, support, optional error crops, `analysis.json` and `comparison.md`. Smoke inputs stay explicitly labeled; other inputs require training-provenance review. See the [evaluation guide](docs/evaluation/README.md) and [benchmark status](docs/evaluation_baselines.md).
+## Authors and License
+
+| No. | Name | Student’s no. | Task description | Contribution |
+| ---: | --- | --- | --- | ---: |
+| 1 | Han Chi Kien | 11230553 | Prepare the dataset, build the detector, train the baseline, manage configurations and checkpoints, and set up remote training. | 100% |
+| 2 | Nguyen Thanh Thao | 11230588 | Evaluate the baseline at micro-scale, create tables and charts, and analyze performance degradation. | 100% |
+| 3 | Pham Hong Minh | 11230570 | Run high-resolution and tiled SAHI inference, and measure accuracy–latency trade-offs. | 100% |
+| 4 | Chu Bich Phuong | 11230584 | Compare standard FPN with finer-stride FPN (P2) plus NWD. | 100% |
+| 5 | Nguyen Ngoc Suong Mai | 11230564 | Use TIDE to break down detection, localization, and classification errors by object size. | 100% |
+| 6 | Nguyen Thi Mai Anh | 11230512 | Design a common evaluation protocol, assess fairness, compile the results table, and prepare the report and presentation. | 100% |
+
+Project code is licensed under [Apache 2.0](LICENSE).
