@@ -17,9 +17,10 @@ Aerial imagery makes it possible to survey roads, buildings, and coastlines in a
 3. [Model Design and Interventions](#model-design-and-interventions)
 4. [Evaluation Protocol](#evaluation-protocol)
 5. [Results and Interpretation](#results-and-interpretation)
-6. [End-to-End Pipeline Execution](#end-to-end-pipeline-execution)
-7. [Repository Map and Supplementary Notes](#repository-map-and-supplementary-notes)
-8. [Authors and License](#authors-and-license)
+6. [Qualitative Visual Demo](#qualitative-visual-demo)
+7. [End-to-End Pipeline Execution (Reproducibility Guide)](#end-to-end-pipeline-execution-reproducibility-guide)
+8. [Repository Map and Supplementary Notes](#repository-map-and-supplementary-notes)
+9. [Authors and License](#authors-and-license)
 
 ## Project Workflow
 
@@ -186,7 +187,34 @@ On the **548-image VisDrone2019-DET validation** split, the zero-shot evaluation
 
 **YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt and fastest full-image pipeline among the reported settings. The gain from extra pixels or a finer head depends on the detector. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
 
-## End-to-End Pipeline Execution
+## Qualitative Visual Demo
+
+To complement the aggregate AP and TIDE tables with pixel-level inspection, we examine **two representative AI-TOD-v2 validation frames** at `IoU 0.50` and operating threshold `conf ≥ 0.25` across native `800 px`, full-frame `1280 px`, and `SAHI 512` (`0.20` overlap, `GreedyNMM 0.60`). Both previews use the local **COCO-pretrained** `yolov8s.pt` and `yolo26s.pt` checkpoints to illustrate failure mechanisms directly on raw aerial imagery, while all reported benchmark tables above use the 100-epoch AI-TOD-v2 checkpoints.
+
+### Raw Source Validation Frames
+
+| Case 1 · Val ID 84 (`9999951_00000_d_0000332__0_0.png`) | Case 2 · Val ID 1110 (`9999951_00000_d_0000327__0_0.png`) |
+| :---: | :---: |
+| [<img src="assets/demo/raw_val_id84.png" width="340" alt="Raw AI-TOD-v2 validation frame ID 84">](assets/demo/raw_val_id84.png) | [<img src="assets/demo/raw_val_id1110.png" width="340" alt="Raw AI-TOD-v2 validation frame ID 1110">](assets/demo/raw_val_id1110.png) |
+| **4 tiny `person` GT boxes** (`11.3–20.4 px`) along an open boardwalk · Tests localization near-miss sensitivity (`RQ1`, `RQ4`) | **32 clustered `person` GT boxes** (`7.7–33.9 px`, `20` targets `≤ 16 px`) · Tests dense cluster recall & SAHI tile-cut degradation (`RQ1`, `RQ2`) |
+
+### Case 1: Localization Bottleneck on Tiny Targets (Val ID 84)
+
+[![Qualitative demo case 1 showing Val ID 84 localization near-miss between YOLOv8s and YOLO26s at 800 px, 1280 px vs SAHI 512 comparison, and link to TIDE RQ4 and P2+NWD RQ3](assets/demo/qualitative_demo_case1_localization.png)](assets/demo/qualitative_demo_case1_localization.png)
+
+- **High confidence does not guarantee a matched box:** On target `Ann #68` (`12 × 14 px`, equivalent side `13.0 px`), **YOLOv8s at 800 px** outputs a strong score (**`0.45`**) with a slightly oversized `16 × 22 px` box. Because tiny boxes have very little area, those few extra pixels pull overlap down to **`IoU 0.478 < 0.50`**, counting as both a false positive and a missed ground-truth object. **YOLO26s at 800 px** assigns a lower score (**`0.27`**) but regresses a tighter `13 × 20 px` box (**`IoU 0.570`**), passing the `0.50` threshold.
+- **Inference comparison (`RQ2`):** Upscaling the full frame to **`1280 px`** retains surrounding boardwalk context and raises matches (`YOLOv8s`: `1 → 2/4 TP`; `YOLO26s`: `1 → 3/4 TP`, `0 FP`). In contrast, **`SAHI 512`** stays at `1/4 TP` and introduces **`2 FPs`** on `YOLOv8s` from cross-tile merging.
+- **Takeaway (`RQ3`, `RQ4`):** This single-target breakdown illustrates why TIDE localization error (`ΔAP_loc`) jumps **5.8×** from Medium (`0.019`) to Very Tiny (`0.107`) on full validation, motivating finer spatial grids (`P2`) and smooth box-distance losses (`NWD`) to tighten regression.
+
+### Case 2: Dense Tiny Cluster & Why SAHI Degrades (Val ID 1110)
+
+[![Qualitative demo case 2 showing Val ID 1110 dense 32-person cluster, realized SAHI 288/512 tile edges, native 800 px baseline separation, 1280 px recovery vs SAHI drop, and quantitative mirror](assets/demo/qualitative_demo_case2_dense_crowd.png)](assets/demo/qualitative_demo_case2_dense_crowd.png)
+
+- **Cluster separation at native `800 px` (`RQ1`):** Across **32 densely packed `person` targets** (including a `7.7 px` very-tiny target and `19` tiny targets), both baselines struggle with tightly grouped picnic clusters, yet **YOLO26s** recovers more adjacent targets (**`8/32 TP, 14 MISS`**) than **YOLOv8s** (**`6/32 TP, 19 MISS`**)—aligning with its `+5.63 pp` `AP_vt` lead on full validation.
+- **Why full-frame `1280 px` beats `SAHI 512` (`RQ2`):** Full-frame **`1280 px`** preserves global scene context and lifts `YOLO26s` to **`19/32 TP`** (`3 MISS, 1 FP`). Meanwhile, **`SAHI 512`** places edge-aligned tile borders at `288 px` and `512 px` (`224 px` realized overlap) directly across the boardwalk crowd, fragmenting context and dropping `YOLO26s` by half to **`4/32 TP` (`23 MISS`)** while raising `YOLOv8s` false positives to **`4 FP`**.
+- **Takeaway:** Mirrors Table 2 on the full 2,804-image set, where `SAHI 512` lowers `AP_vt` by `-26.1%` (`YOLOv8s`) and `-32.8%` (`YOLO26s`) at `~4×` higher latency—reinforcing **`YOLO26s 800 px`** as the best measured balance for real-time tiny object detection.
+
+## End-to-End Pipeline Execution (Reproducibility Guide)
 
 The commands prepare AI-TOD-v2, train the baseline and P2 variants, then export and score predictions. They use PowerShell and the `sod` CLI. Install Python 3.10+ and `uv`. GPU examples use CUDA device `0`, and the mini-split sanity check runs on CPU.
 
