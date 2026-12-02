@@ -12,25 +12,25 @@ Aerial imagery makes it possible to survey roads, buildings, and coastlines in a
 
 ## Table of Contents
 
-1. [Project Workflow](#project-workflow)
-2. [Dataset and Preparation](#dataset-and-preparation)
-3. [Model Design and Interventions](#model-design-and-interventions)
-4. [Evaluation Protocol](#evaluation-protocol)
-5. [Results and Interpretation](#results-and-interpretation)
-6. [Qualitative Visual Demo](#qualitative-visual-demo)
-7. [End-to-End Pipeline Execution (Reproducibility Guide)](#end-to-end-pipeline-execution-reproducibility-guide)
-8. [Repository Map and Supplementary Notes](#repository-map-and-supplementary-notes)
-9. [Authors and License](#authors-and-license)
+1. [Project Workflow](#1-project-workflow)
+2. [Dataset and Preparation](#2-dataset-and-preparation)
+3. [Model Design and Interventions](#3-model-design-and-interventions)
+4. [Evaluation Protocol](#4-evaluation-protocol)
+5. [Results and Interpretation](#5-results-and-interpretation)
+6. [Qualitative Visual Demo](#6-qualitative-visual-demo)
+7. [End-to-End Pipeline Execution (Reproducibility Guide)](#7-end-to-end-pipeline-execution-reproducibility-guide)
+8. [Repository Map and Supplementary Notes](#8-repository-map-and-supplementary-notes)
+9. [Authors and License](#9-authors-and-license)
 
-## Project Workflow
+## 1. Project Workflow
 
 We train both detector families on the same official training partition and score them on the same validation images. The pipeline first establishes what the models see, then varies the detection head, loss, or inference path. The final stages preserve the original image coordinates so the accuracy, inference costs, and error types are comparable.
 
 [![Six-stage workflow with aerial annotations, split counts, prediction grids, inference paths, AP size tiers, and sample TIDE errors](assets/readme/project_flow.png)](assets/readme/project_flow.png)
 
-## Dataset and Preparation
+## 2. Dataset and Preparation
 
-### What the detectors see
+### 2.1 What the detectors see
 
 AI-TOD-v2 contains 800 × 800 aerial frames. Its eight categories are airplane, bridge, storage tank, ship, swimming pool, vehicle, person, and windmill. Each COCO-format annotation associates an image and category ID with a bounding box in source pixels. We describe scale using the square root of the box area, or the side length of an equal-area square.
 
@@ -40,7 +40,7 @@ In the train-plus-validation audit, the median target scale is **11.83 px** and 
 
 *The montage uses exclusive size ranges for display and omits seven targets larger than 64 px. Benchmark AP uses the closed area ranges defined in the evaluation protocol.*
 
-### How the splits are built
+### 2.2 How the splits are built
 
 | Data | Images | Raw annotations | Valid boxes | Role |
 | --- | ---: | ---: | ---: | --- |
@@ -52,7 +52,7 @@ The full pipeline takes all images from each official partition. The mini workfl
 
 For training, the converter clips boxes to image bounds, rejects invalid boxes, maps class names to the eight YOLO IDs, and writes normalized center coordinates, width, and height for each image. Evaluation uses the original COCO image and category IDs with pixel-space boxes. This lets predictions from native, upscaled, and sliced inference be scored against the same validation ground truth. [COCO-to-YOLO converter](src/data/converter.py)
 
-### Why a few pixels matter
+### 2.3 Why a few pixels matter
 
 A stride of 8 places an 8 px object across roughly one feature-map position per axis. A stride of 4 gives it roughly two positions per axis. Localization is just as sensitive. For two squares of side length $s$ displaced by $d$ pixels on both axes, their intersection over union (IoU) is
 
@@ -62,9 +62,9 @@ A stride of 8 places an 8 px object across roughly one feature-map position per 
 
 A 2 px diagonal shift gives **0.47 IoU** for a 10 px square and **0.92 IoU** for a 100 px square. This motivates testing a finer feature grid and a loss that still compares box centers and sizes when overlap is small.
 
-## Model Design and Interventions
+## 3. Model Design and Interventions
 
-### Full-frame baselines
+### 3.1 Full-frame baselines
 
 At 800 × 800 input, both baselines predict from P3, P4, and P5, whose spatial grids are 100 × 100, 50 × 50, and 25 × 25. The backbone extracts features at increasingly coarse strides. The neck passes coarse context down to finer grids through upsampling and concatenation, then sends the fused detail back toward the coarser grids. A detection head predicts boxes and classes at all three scales.
 
@@ -78,7 +78,7 @@ At 800 × 800 input, both baselines predict from P3, P4, and P5, whose spatial g
 
 *Both figures show the same AI-TOD-v2 validation frame and a selection of actual detections from the corresponding COCO-pretrained checkpoint. These panels illustrate the flow from pixels to boxes. The results below use the AI-TOD-v2-trained checkpoints.*
 
-### Where we intervene
+### 3.2 Where we intervene
 
 The experiments test whether the detector benefits from a finer prediction grid during training, a larger full-frame input, or overlapping tiles at inference. Weighted Boxes Fusion is also available for combining prediction streams after inference.
 
@@ -109,9 +109,9 @@ The inference notes describe the resize and slice settings, plus how the timers 
 
 #### Optional prediction fusion
 
-**Weighted Boxes Fusion (WBF)** groups overlapping boxes of the same class from aligned detector outputs or test-time augmentations (`src/postprocess/ensemble.py`, `src/postprocess/tta.py`) and computes confidence-weighted coordinates to produce a single representative box per cluster (`IoU_cluster = 0.50`, `conf_floor = 0.001`). While omitted from the course report's core 4-RQ tables, WBF was evaluated as a supplementary multi-model ensemble track on the full 2,804-image validation split; its accuracy and end-to-end latency trade-off are summarized in [Section 5.5 below](#5-multi-model-weighted-boxes-fusion-wbf--end-to-end-trade-off). [Weighted Boxes Fusion implementation](src/postprocess/wbf.py) · [Ensemble runner](src/postprocess/ensemble.py) · [WBF unit tests](tests/test_postprocess_wbf.py)
+**Weighted Boxes Fusion (WBF)** groups overlapping boxes of the same class from aligned detector outputs or test-time augmentations (`src/postprocess/ensemble.py`, `src/postprocess/tta.py`) and computes confidence-weighted coordinates to produce a single representative box per cluster (`IoU_cluster = 0.50`, `conf_floor = 0.001`). We fully implemented, evaluated, and timed WBF on the 2,804-image validation split under the same protocol as all other configurations, then intentionally excluded it from the final report to keep the report focused on single-detector interventions (high-resolution resizing, SAHI, and P2 + NWD). The measured results and rationale are summarized in [Section 5.5](#55-multi-model-weighted-boxes-fusion-wbf-and-why-it-was-excluded-from-the-report). [Weighted Boxes Fusion implementation](src/postprocess/wbf.py) · [Ensemble runner](src/postprocess/ensemble.py) · [WBF unit tests](tests/test_postprocess_wbf.py)
 
-## Evaluation Protocol
+## 4. Evaluation Protocol
 
 **AP** is COCO average precision across ten IoU thresholds from 0.50 to 0.95 and 101 recall points. **AP50** and **AP75** use single IoU thresholds. The evaluation retains candidates down to a confidence of 0.001 and caps AP at 1,500 detections per image under the AI-TOD protocol. Predictions and ground truth use original image coordinates.
 
@@ -126,9 +126,9 @@ Exact boundaries belong to both adjacent AP bins. All-scale AP averages across s
 
 To understand where AP is lost, we also run TIDE. It estimates the AP50 gain from fixing each of six error types independently. We read these oracle gains alongside end-to-end inference latency, so an accuracy gain can be weighed against the time spent preparing, processing, and merging detections.
 
-## Results and Interpretation
+## 5. Results and Interpretation
 
-### 1. Overall AP masks the smallest-object gap
+### 5.1 Overall AP masks the smallest-object gap
 
 We begin with the native 800 px input to see whether aggregate AP reflects performance at the smallest scale. Validation AP is shown on a 0–1 scale. From medium to very tiny, AP falls by 81.2% for YOLOv8s and 68.1% for YOLO26s. At the very-tiny scale, YOLO26s leads YOLOv8s by **5.63 percentage points**, compared with a **0.24 percentage-point** difference in all-scale AP.
 
@@ -141,7 +141,7 @@ We begin with the native 800 px input to see whether aggregate AP reflects perfo
 
 P2 + NWD increases YOLOv8s APvt by **2.43 pp** (27.8% relative) and decreases YOLO26s APvt by **0.82 pp**. Both configurations have slightly lower overall AP than their baselines. The combined intervention and training recipe leave the individual contributions of P2 and NWD unresolved. The full validation matrix records the size-bin scores and timing for each model variant. [Full validation matrix](docs/benchmarks/micro_scale_evaluation_matrix.md)
 
-### 2. Can higher-resolution inference close the gap?
+### 5.2 Can higher-resolution inference close the gap?
 
 We next change how the same trained checkpoints see the image. Whole-frame resizing keeps the surrounding scene in view. Slicing changes the context seen by each prediction and adds a merge step.
 
@@ -162,7 +162,7 @@ Upscaling to 1280 raises YOLOv8s APvt by **1.75 pp** and lowers YOLO26s APvt by 
 
 *The report lists **55.4 ms/image (18.0 FPS)** for YOLOv8s-P2 + NWD and **51.0 ms/image (19.6 FPS)** for YOLO26s-P2 + NWD. Those are inference-only pass measurements. The full-frame and SAHI numbers above describe the full-image inference pipeline.*
 
-### 3. Very-tiny errors increasingly involve localization and classification
+### 5.3 Very-tiny errors increasingly involve localization and classification
 
 TIDE groups detection failures into localization, classification, combined localization and classification, duplicates, background, and missed detections. The analysis uses foreground IoU 0.50 and background IoU 0.10. The upstream TIDE project defines the independent corrections used to estimate each oracle gain. [TIDE](https://github.com/dbolya/tide)
 
@@ -179,13 +179,13 @@ From tiny to very tiny, TIDE AP50 falls from **0.51668 to 0.13763**. Localizatio
 
 Across all sizes, P2 + NWD reduces localization oracle gain from **9.905 to 8.422 pp** in YOLOv8s and **8.169 to 6.454 pp** in YOLO26s. For YOLO26s, duplicate gain rises from **0.762 to 1.531 pp** and missed gain from **2.910 to 3.736 pp** as TIDE AP50 falls from **0.58996 to 0.57695**. The repository also reports error-event shares using exclusive area bins, with size taken from the linked ground truth or prediction depending on error type. These shares measure counts, while the oracle figures measure impact on AP50. [Error-event shares](docs/figures/failure_by_size.png)
 
-### 4. Transfer check on VisDrone2019-DET
+### 5.4 Transfer check on VisDrone2019-DET
 
 On the **548-image VisDrone2019-DET validation** split, the zero-shot evaluation maps people to `person` and cars, vans, trucks and buses to `vehicle` under `strict_4wheel`. Across the four checkpoints, full-frame 1280 inference outperforms 512 px SAHI with **35.60–59.35 ms/image** versus **189.26–238.78 ms/image**. YOLO26s at 1280 reaches **0.3411 AP** and **0.6217 AP50**. Results apply to that two-class mapping and its 31,009 eligible ground-truth instances. The transfer adapter implements that mapping and the ignored-region rules. [VisDrone adapter](src/data/visdrone.py)
 
-### 5. Multi-Model Weighted Boxes Fusion (WBF) & End-to-End Trade-Off
+### 5.5 Multi-model Weighted Boxes Fusion (WBF) and why it was excluded from the report
 
-As a supplementary post-processing benchmark outside the course report's main 4-RQ tables, we evaluated pure-NumPy **Weighted Boxes Fusion (WBF)** (`src/postprocess/wbf.py`, `src/postprocess/ensemble.py`) on the full **2,804-image AI-TOD-v2 validation split** (`conf = 0.001`, `IoU_cluster = 0.50`, archived locally in the Git-ignored `evaluation_results_consolidated/output/ensemble_fusion_full_eval/fleet_4model_metrics.json`). To reflect true deployment cost rather than the fusion step alone, the latency column reports the **cumulative end-to-end lower bound** summing all constituent detector passes plus WBF clustering overhead:
+We implemented, evaluated, and timed pure-NumPy **Weighted Boxes Fusion (WBF)** (`src/postprocess/wbf.py`, `src/postprocess/ensemble.py`) on the full **2,804-image AI-TOD-v2 validation split** under the exact same protocol (`conf = 0.001`, `IoU_cluster = 0.50`; raw output archived locally in the Git-ignored `evaluation_results_consolidated/output/ensemble_fusion_full_eval/fleet_4model_metrics.json`). To reflect true end-to-end deployment cost rather than the fusion step alone, the latency column sums all constituent detector passes plus WBF clustering overhead:
 
 | Configuration (800 px) | Fusion Weights | AP | AP50 | AP75 | APvt | APt | APs | APm | End-to-End Latency (Lower Bound) |
 | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -197,28 +197,30 @@ As a supplementary post-processing benchmark outside the course report's main 4-
 | WBF: P2 + NWD Pair (`v8-P2 + y26-P2`) | `1.0, 1.0` | 0.2601 | 0.5705 | 0.1996 | 0.1117 | 0.2446 | 0.3430 | 0.4501 | ≥ 106.4 ms* (≤ 9.4 FPS) + WBF |
 | **WBF: 4-Model Fleet Ensemble** (`v8, y26, v8-P2, y26-P2`) | `1.0, 1.0, 1.2, 1.2` | **0.2753** | **0.5932** | **0.2185** | 0.1255 | **0.2599** | **0.3585** | 0.4594 | ≥ 186.7 ms* (≤ 5.36 FPS) + WBF |
 
-*\*Latency scope note: `42.1 ms` and `38.2 ms` are full-image pipeline measurements (Table 2), whereas `55.4 ms` and `51.0 ms` are inference-only pass measurements (Table 3). Sequential ensemble latency sums every constituent detector pass plus pre/post-processing and the NumPy WBF clustering pass across up to `M × 1,500` boxes/image.*
+*\*Latency scope note: `42.1 ms` and `38.2 ms` are full-image pipeline timings (Section 5.2), whereas `55.4 ms` and `51.0 ms` are inference-only pass timings. Sequential ensemble cost sums every constituent detector pass plus pre/post-processing and the NumPy WBF clustering pass across up to `M × 1,500` boxes/image.*
 
-- **What WBF improves (strict localization consensus):** Averaging coordinates across all four complementary detectors yields the highest aggregate **`AP = 0.2753`** (`+0.40 pp` over `YOLO26s`) and the largest gain on strict localization **`AP75 = 0.2185`** (`+1.96 pp`), along with peak `APt` (`0.2599`) and `APs` (`0.3585`).
-- **Why WBF does not win on `APvt`:** Two-model pairs (`0.2614` / `0.2601` AP) suffer from cross-model score dilution, and even the 4-model fleet trails single-model `YOLO26s` on very-tiny objects (`0.1255` vs. `0.1437` `APvt`, `-1.82 pp`) because weaker sub-8 px detectors dilute single-model detections found only by `YOLO26s`.
-- **Speed–accuracy trade-off:** Gaining `+0.40 pp` overall AP and `+1.96 pp` AP75 via the 4-model fleet requires **~5× higher end-to-end latency** (`≥ 186.7 ms/image`, `≤ 5.36 FPS`, plus fusion overhead) while reducing `APvt`. WBF is therefore useful only in offline, latency-insensitive pipelines targeting strict `AP75` / `AP_all`, not real-time very-tiny detection.
+Although WBF was fully implemented and benchmarked, **we intentionally excluded it from the final report** (keeping the code, raw metrics, and this README summary as repository evidence while focusing the report on SAHI, high-resolution inference, P2 + NWD, and TIDE) for three reasons:
 
-### Conclusion
+1. **Outside the core project scope:** Multi-model ensembling is not part of the assigned research questions, which evaluate how single-detector resolution, tiling (SAHI), and feature-pyramid modifications affect micro-scale failure modes.
+2. **Marginal gain at ~5× latency cost (and lower APvt):** Both two-model pairs underperform single baselines (`0.2614` / `0.2601` AP). Even the 4-model fleet gains only **`+0.40 pp` overall AP** (`0.2713 → 0.2753`) and **`+1.96 pp` AP75** (`0.1989 → 0.2185`) while **dropping APvt by `-1.82 pp`** (`0.1437 → 0.1255` due to cross-model dilution) and multiplying end-to-end latency by **~5×** (`≥ 186.7 ms/image`, `≤ 5.36 FPS`).
+3. **Methodological rigor over metric chasing:** Stacking four trained models solely to nudge aggregate AP upward—without isolating or solving a specific tiny-object failure mechanism—resembles metric chasing rather than rigorous diagnostic analysis.
 
-**YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt (`0.1437`) and fastest full-image pipeline (`26.2 FPS`) among all single-model and ensemble settings. The gain from extra pixels or a finer head depends on the detector, while 4-model WBF improves strict `AP75` and `AP_all` only at ~5× end-to-end compute cost and lower `APvt`. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
+### 5.6 Conclusion
 
-## Qualitative Visual Demo
+**YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt (`0.1437`) and fastest full-image pipeline (`26.2 FPS`) among all single-model and ensemble settings. The gain from extra pixels or a finer head depends on the detector, while 4-model WBF trades ~5× end-to-end compute and lower APvt for a marginal `+0.40 pp` AP gain. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
+
+## 6. Qualitative Visual Demo
 
 To complement the aggregate AP and TIDE tables with pixel-level inspection, we examine **two representative AI-TOD-v2 validation frames** at `IoU 0.50` and operating threshold `conf ≥ 0.25` across native `800 px`, full-frame `1280 px`, and `SAHI 512` (`0.20` overlap, `GreedyNMM 0.60`). Both previews use the local **COCO-pretrained** `yolov8s.pt` and `yolo26s.pt` checkpoints to illustrate failure mechanisms directly on raw aerial imagery, while all reported benchmark tables above use the 100-epoch AI-TOD-v2 checkpoints.
 
-### Raw Source Validation Frames
+### 6.1 Raw source validation frames
 
 | Case 1 · Val ID 84 (`9999951_00000_d_0000332__0_0.png`) | Case 2 · Val ID 1110 (`9999951_00000_d_0000327__0_0.png`) |
 | :---: | :---: |
 | [<img src="assets/demo/raw_val_id84.png" width="340" alt="Raw AI-TOD-v2 validation frame ID 84">](assets/demo/raw_val_id84.png) | [<img src="assets/demo/raw_val_id1110.png" width="340" alt="Raw AI-TOD-v2 validation frame ID 1110">](assets/demo/raw_val_id1110.png) |
-| **4 tiny `person` GT boxes** (`11.3–20.4 px`) along an open boardwalk · Tests localization near-miss sensitivity (`RQ1`, `RQ4`) | **32 clustered `person` GT boxes** (`7.7–33.9 px`, `20` targets `≤ 16 px`) · Tests dense cluster recall & SAHI tile-cut degradation (`RQ1`, `RQ2`) |
+| **4 tiny `person` GT boxes** (`11.3–20.4 px`) along an open boardwalk · Tests localization near-miss sensitivity (`RQ1`, `RQ4`) | **32 clustered `person` GT boxes** (`7.7–33.9 px`, `20` targets `≤ 16 px`) · Tests dense cluster recall and SAHI tile-cut degradation (`RQ1`, `RQ2`) |
 
-### Case 1: Localization Bottleneck on Tiny Targets (Val ID 84)
+### 6.2 Case 1: Localization bottleneck on tiny targets (Val ID 84)
 
 [![Qualitative demo case 1 showing Val ID 84 localization near-miss between YOLOv8s and YOLO26s at 800 px, 1280 px vs SAHI 512 comparison, and link to TIDE RQ4 and P2+NWD RQ3](assets/demo/qualitative_demo_case1_localization.png)](assets/demo/qualitative_demo_case1_localization.png)
 
@@ -226,15 +228,15 @@ To complement the aggregate AP and TIDE tables with pixel-level inspection, we e
 - **Inference comparison (`RQ2`):** Upscaling the full frame to **`1280 px`** retains surrounding boardwalk context and raises matches (`YOLOv8s`: `1 → 2/4 TP`; `YOLO26s`: `1 → 3/4 TP`, `0 FP`). In contrast, **`SAHI 512`** stays at `1/4 TP` and introduces **`2 FPs`** on `YOLOv8s` from cross-tile merging.
 - **Takeaway (`RQ3`, `RQ4`):** This single-target breakdown illustrates why TIDE localization error (`ΔAP_loc`) jumps **5.8×** from Medium (`0.019`) to Very Tiny (`0.107`) on full validation, motivating finer spatial grids (`P2`) and smooth box-distance losses (`NWD`) to tighten regression.
 
-### Case 2: Dense Tiny Cluster & Why SAHI Degrades (Val ID 1110)
+### 6.3 Case 2: Dense tiny cluster and why SAHI degrades (Val ID 1110)
 
 [![Qualitative demo case 2 showing Val ID 1110 dense 32-person cluster, realized SAHI 288/512 tile edges, native 800 px baseline separation, 1280 px recovery vs SAHI drop, and quantitative mirror](assets/demo/qualitative_demo_case2_dense_crowd.png)](assets/demo/qualitative_demo_case2_dense_crowd.png)
 
-- **Cluster separation at native `800 px` (`RQ1`):** Across **32 densely packed `person` targets** (including a `7.7 px` very-tiny target and `19` tiny targets), both baselines struggle with tightly grouped picnic clusters, yet **YOLO26s** recovers more adjacent targets (**`8/32 TP, 14 MISS`**) than **YOLOv8s** (**`6/32 TP, 19 MISS`**)—aligning with its `+5.63 pp` `AP_vt` lead on full validation.
+- **Cluster separation at native `800 px` (`RQ1`):** Across **32 densely packed `person` targets** (including a `7.7 px` very-tiny target and `19` tiny targets), both baselines struggle with tightly grouped picnic clusters, yet **YOLO26s** recovers more adjacent targets (**`8/32 TP, 14 MISS`**) than **YOLOv8s** (**`6/32 TP, 19 MISS`**)—aligning with its `+5.63 pp` APvt lead on full validation.
 - **Why full-frame `1280 px` beats `SAHI 512` (`RQ2`):** Full-frame **`1280 px`** preserves global scene context and lifts `YOLO26s` to **`19/32 TP`** (`3 MISS, 1 FP`). Meanwhile, **`SAHI 512`** places edge-aligned tile borders at `288 px` and `512 px` (`224 px` realized overlap) directly across the boardwalk crowd, fragmenting context and dropping `YOLO26s` by half to **`4/32 TP` (`23 MISS`)** while raising `YOLOv8s` false positives to **`4 FP`**.
-- **Takeaway:** Mirrors Table 2 on the full 2,804-image set, where `SAHI 512` lowers `AP_vt` by `-26.1%` (`YOLOv8s`) and `-32.8%` (`YOLO26s`) at `~4×` higher latency—reinforcing **`YOLO26s 800 px`** as the best measured balance for real-time tiny object detection.
+- **Takeaway:** Mirrors Section 5.2 on the full 2,804-image set, where `SAHI 512` lowers APvt by `-26.1%` (`YOLOv8s`) and `-32.8%` (`YOLO26s`) at `~4×` higher latency—reinforcing **`YOLO26s 800 px`** as the best measured balance for real-time tiny object detection.
 
-## End-to-End Pipeline Execution (Reproducibility Guide)
+## 7. End-to-End Pipeline Execution (Reproducibility Guide)
 
 The commands prepare AI-TOD-v2, train the baseline and P2 variants, then export and score predictions. They use PowerShell and the `sod` CLI. Install Python 3.10+ and `uv`. GPU examples use CUDA device `0`, and the mini-split sanity check runs on CPU.
 
@@ -243,7 +245,7 @@ The commands prepare AI-TOD-v2, train the baseline and P2 variants, then export 
 
 Run the commands from the repository root after cloning. Datasets, checkpoints, and generated results are stored in Git-ignored folders.
 
-### 1. Install and prepare data
+### 7.1 Install and prepare data
 
 ```powershell
 git clone https://github.com/miles2542/small-object-detection.git
@@ -267,7 +269,7 @@ New-Item -ItemType Directory -Force runs/eda | Out-Null
 uv run sod data eda --figures-dir runs/eda/figures --report-path runs/eda/dataset_analysis.md --summary-path runs/eda/summary.json
 ```
 
-### 2. Train or provide eight-class checkpoints
+### 7.2 Train or provide eight-class checkpoints
 
 ```powershell
 # CPU sanity check on the mini split
@@ -285,7 +287,7 @@ uv run sod train run --model configs/models/yolo26s-p2.yaml --pretrained yolo26s
 
 Use `weights/best.pt` under each run directory, or supply the corresponding team checkpoint. The study used 100 epochs at 800 px on Kaggle dual Tesla T4s with AdamW, cosine decay and batch size 16. The final report lists an initial LR of 0.001 for baselines and 0.0005 for P2 + NWD. The local CLI examples use their installed Ultralytics training defaults. To match a historical checkpoint run, obtain the corresponding weights and resolved training settings from its run artifacts. The repository includes the Kaggle training and continuation runners and a separate write-up of the calibration trials. The Kaggle section explains credentials and artifact retrieval, and the baseline training notes record the original calibration runs. [Kaggle setup and artifact retrieval](docs/team_quickstart.md#2-kaggle-cloud-gpu-api-setup) · [Baseline training notes](docs/benchmarks/baseline_training_and_inference.md)
 
-### 3. Export, evaluate and inspect failures
+### 7.3 Export, evaluate and inspect failures
 
 Use fresh output directories. Direct checkpoint evaluation records prepared ground truth and the prediction export. For separately exported full-frame or SAHI predictions, pass the exact source annotations used during export to `eval run`.
 
@@ -334,7 +336,7 @@ uv run sod eval run --data $gt --predictions runs/ensemble/v8-26.json --output-d
 
 </details>
 
-## Repository Map and Supplementary Notes
+## 8. Repository Map and Supplementary Notes
 
 [![Annotated repository tree with implementation, configurations, benchmark evidence, assets, tests, and local outputs](assets/readme/repository_map.png)](assets/readme/repository_map.png)
 
@@ -347,7 +349,7 @@ The main pipeline lives in `src/`. Dataset and model settings are in `configs/`,
 - For training-job setup, checkpoint retrieval, and throughput measurements, see the [Kaggle quickstart](docs/team_quickstart.md#2-kaggle-cloud-gpu-api-setup), [baseline training notes](docs/benchmarks/baseline_training_and_inference.md), and [training throughput notes](docs/benchmarks/training_throughput_profiling.md).
 - For interpreting each failure category and distinguishing error frequencies from oracle AP gains, see the [TIDE guide](docs/evaluation/failure_analysis.md).
 
-## Authors and License
+## 9. Authors and License
 
 | No. | Name | Student’s no. | Task description | Contribution |
 | ---: | --- | --- | --- | ---: |
