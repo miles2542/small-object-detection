@@ -109,7 +109,7 @@ The inference notes describe the resize and slice settings, plus how the timers 
 
 #### Optional prediction fusion
 
-**Weighted Boxes Fusion (WBF)** groups overlapping boxes of the same class from aligned detector outputs or test-time augmentations and uses weighted coordinates to produce a single representative box per group. The reported benchmark covers the two inference strategies and the P2 + NWD intervention. It leaves WBF accuracy and latency unmeasured. The fusion implementation documents the grouping and weighting rules. [Weighted Boxes Fusion implementation](src/postprocess/wbf.py)
+**Weighted Boxes Fusion (WBF)** groups overlapping boxes of the same class from aligned detector outputs or test-time augmentations (`src/postprocess/ensemble.py`, `src/postprocess/tta.py`) and computes confidence-weighted coordinates to produce a single representative box per cluster (`IoU_cluster = 0.50`, `conf_floor = 0.001`). While omitted from the course report's core 4-RQ tables, WBF was evaluated as a supplementary multi-model ensemble track on the full 2,804-image validation split; its accuracy and end-to-end latency trade-off are summarized in [Section 5.5 below](#5-multi-model-weighted-boxes-fusion-wbf--end-to-end-trade-off). [Weighted Boxes Fusion implementation](src/postprocess/wbf.py) · [Ensemble runner](src/postprocess/ensemble.py) · [WBF unit tests](tests/test_postprocess_wbf.py)
 
 ## Evaluation Protocol
 
@@ -183,9 +183,29 @@ Across all sizes, P2 + NWD reduces localization oracle gain from **9.905 to 8.42
 
 On the **548-image VisDrone2019-DET validation** split, the zero-shot evaluation maps people to `person` and cars, vans, trucks and buses to `vehicle` under `strict_4wheel`. Across the four checkpoints, full-frame 1280 inference outperforms 512 px SAHI with **35.60–59.35 ms/image** versus **189.26–238.78 ms/image**. YOLO26s at 1280 reaches **0.3411 AP** and **0.6217 AP50**. Results apply to that two-class mapping and its 31,009 eligible ground-truth instances. The transfer adapter implements that mapping and the ignored-region rules. [VisDrone adapter](src/data/visdrone.py)
 
+### 5. Multi-Model Weighted Boxes Fusion (WBF) & End-to-End Trade-Off
+
+As a supplementary post-processing benchmark outside the course report's main 4-RQ tables, we evaluated pure-NumPy **Weighted Boxes Fusion (WBF)** (`src/postprocess/wbf.py`, `src/postprocess/ensemble.py`) on the full **2,804-image AI-TOD-v2 validation split** (`conf = 0.001`, `IoU_cluster = 0.50`, archived locally in the Git-ignored `evaluation_results_consolidated/output/ensemble_fusion_full_eval/fleet_4model_metrics.json`). To reflect true deployment cost rather than the fusion step alone, the latency column reports the **cumulative end-to-end lower bound** summing all constituent detector passes plus WBF clustering overhead:
+
+| Configuration (800 px) | Fusion Weights | AP | AP50 | AP75 | APvt | APt | APs | APm | End-to-End Latency (Lower Bound) |
+| --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| YOLOv8s Baseline | — | 0.2689 | 0.5905 | 0.1993 | 0.0874 | 0.2507 | 0.3514 | **0.4644** | 42.1 ms (23.8 FPS) |
+| YOLO26s Baseline | — | 0.2713 | 0.5900 | 0.1989 | **0.1437** | 0.2558 | 0.3428 | 0.4499 | **38.2 ms (26.2 FPS)** |
+| YOLOv8s-P2 + NWD | — | 0.2675 | 0.5892 | 0.1898 | 0.1117 | 0.2537 | 0.3379 | 0.4445 | 55.4 ms* (18.0 FPS) |
+| YOLO26s-P2 + NWD | — | 0.2667 | 0.5769 | 0.2036 | 0.1355 | 0.2554 | 0.3333 | 0.4533 | 51.0 ms* (19.6 FPS) |
+| WBF: Baselines Pair (`v8 + y26`) | `1.0, 1.0` | 0.2614 | 0.5699 | 0.1954 | 0.0962 | 0.2438 | 0.3486 | 0.4534 | ≥ 80.3 ms (≤ 12.5 FPS) + WBF |
+| WBF: P2 + NWD Pair (`v8-P2 + y26-P2`) | `1.0, 1.0` | 0.2601 | 0.5705 | 0.1996 | 0.1117 | 0.2446 | 0.3430 | 0.4501 | ≥ 106.4 ms* (≤ 9.4 FPS) + WBF |
+| **WBF: 4-Model Fleet Ensemble** (`v8, y26, v8-P2, y26-P2`) | `1.0, 1.0, 1.2, 1.2` | **0.2753** | **0.5932** | **0.2185** | 0.1255 | **0.2599** | **0.3585** | 0.4594 | ≥ 186.7 ms* (≤ 5.36 FPS) + WBF |
+
+*\*Latency scope note: `42.1 ms` and `38.2 ms` are full-image pipeline measurements (Table 2), whereas `55.4 ms` and `51.0 ms` are inference-only pass measurements (Table 3). Sequential ensemble latency sums every constituent detector pass plus pre/post-processing and the NumPy WBF clustering pass across up to `M × 1,500` boxes/image.*
+
+- **What WBF improves (strict localization consensus):** Averaging coordinates across all four complementary detectors yields the highest aggregate **`AP = 0.2753`** (`+0.40 pp` over `YOLO26s`) and the largest gain on strict localization **`AP75 = 0.2185`** (`+1.96 pp`), along with peak `APt` (`0.2599`) and `APs` (`0.3585`).
+- **Why WBF does not win on `APvt`:** Two-model pairs (`0.2614` / `0.2601` AP) suffer from cross-model score dilution, and even the 4-model fleet trails single-model `YOLO26s` on very-tiny objects (`0.1255` vs. `0.1437` `APvt`, `-1.82 pp`) because weaker sub-8 px detectors dilute single-model detections found only by `YOLO26s`.
+- **Speed–accuracy trade-off:** Gaining `+0.40 pp` overall AP and `+1.96 pp` AP75 via the 4-model fleet requires **~5× higher end-to-end latency** (`≥ 186.7 ms/image`, `≤ 5.36 FPS`, plus fusion overhead) while reducing `APvt`. WBF is therefore useful only in offline, latency-insensitive pipelines targeting strict `AP75` / `AP_all`, not real-time very-tiny detection.
+
 ### Conclusion
 
-**YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt and fastest full-image pipeline among the reported settings. The gain from extra pixels or a finer head depends on the detector. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
+**YOLO26s at 800 px gives the strongest measured balance for the very-tiny regime**, with the highest APvt (`0.1437`) and fastest full-image pipeline (`26.2 FPS`) among all single-model and ensemble settings. The gain from extra pixels or a finer head depends on the detector, while 4-model WBF improves strict `AP75` and `AP_all` only at ~5× end-to-end compute cost and lower `APvt`. The evidence points to localization and classification as priorities alongside background errors. The study covers a single reported training run per configuration, a combined P2 + NWD intervention and one SAHI setup, so small AP differences and individual component effects require further experiments.
 
 ## Qualitative Visual Demo
 
