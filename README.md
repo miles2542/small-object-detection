@@ -342,7 +342,7 @@ uv run sod eval run --data $gt --predictions runs/ensemble/v8-26.json --output-d
 
 The main pipeline lives in `src/`. Dataset and model settings are in `configs/`, the Kaggle runners are in `kaggle/`, and the written experiment records are in `docs/`. The notes below provide extra detail for auditing or extending the study.
 
-- For the complete experimental write-up and findings, see the [Group 1 final project report](DSEB%2065A_Group%201_Final%20Project%20Report.docx).
+- For the complete experimental write-up and findings, see the [Group 1 final project report](DSEB%2065A_Group%201_Final%20Project%20Report.pdf).
 - For per-class counts, size distributions, and examples of bounding-box geometry, see the [dataset analysis](docs/dataset_analysis.md).
 - For checks on image IDs, evaluation bins, and which AP artifacts are comparable, see the [evaluation guide](docs/evaluation/README.md) and [baseline run notes](docs/evaluation_baselines.md).
 - For the full validation score and timing matrix, plus the timing scopes used during development, see the [micro-scale evaluation matrix](docs/benchmarks/micro_scale_evaluation_matrix.md) and [runtime profiling notes](docs/benchmarks/runtime_profiling.md).
