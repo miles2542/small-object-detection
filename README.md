@@ -353,11 +353,11 @@ The main pipeline lives in `src/`. Dataset and model settings are in `configs/`,
 
 | No. | Name | Student’s no. | Task description | Contribution |
 | ---: | --- | --- | --- | ---: |
-| 1 | Han Chi Kien | 11230553 | Prepare the dataset, build the detector, train the baseline, manage configurations and checkpoints, and set up remote training. | 100% |
-| 2 | Nguyen Thanh Thao | 11230588 | Evaluate the baseline at micro-scale, create tables and charts, and analyze performance degradation. | 100% |
-| 3 | Pham Hong Minh | 11230570 | Run high-resolution and tiled SAHI inference, and measure accuracy–latency trade-offs. | 100% |
-| 4 | Chu Bich Phuong | 11230584 | Compare standard FPN with finer-stride FPN (P2) plus NWD. | 100% |
-| 5 | Nguyen Ngoc Suong Mai | 11230564 | Use TIDE to break down detection, localization, and classification errors by object size. | 100% |
+| 1 | Han Chi Kien | 11230553 | Prepare the dataset, build the detector, train the baseline, manage configurations and checkpoints, set up remote training, and review and debug code across all project modules. | 100% |
+| 2 | Nguyen Thanh Thao | 11230588 | Evaluate the baseline at micro-scale, create tables and charts, analyze performance degradation, author the project README, and design system/model architecture diagrams and qualitative demo visualizations. | 100% |
+| 3 | Pham Hong Minh | 11230570 | Run high-resolution and tiled SAHI inference, measure accuracy–latency trade-offs, and prepare and present slide content. | 100% |
+| 4 | Chu Bich Phuong | 11230584 | Compare standard FPN with finer-stride FPN (P2) plus NWD, and prepare and present slide content. | 100% |
+| 5 | Nguyen Ngoc Suong Mai | 11230564 | Use TIDE to break down detection, localization, and classification errors by object size, and design the presentation slides. | 100% |
 | 6 | Nguyen Thi Mai Anh | 11230512 | Design a common evaluation protocol, assess fairness, compile the results table, and prepare the report and presentation. | 100% |
 
 Project code is licensed under [Apache 2.0](LICENSE).
